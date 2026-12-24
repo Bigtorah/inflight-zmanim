@@ -29,46 +29,104 @@ on:
 permissions:
   contents: write
 
+env:
+  FLIGHT: ${{ inputs.flight }}
+  DATE: ${{ inputs.date }}
+
 jobs:
-  make-sheet:
+  plan:
+    name: Find the route
     runs-on: ubuntu-latest
-    timeout-minutes: 150
+    outputs:
+      from: ${{ steps.plan.outputs.from }}
+      to: ${{ steps.plan.outputs.to }}
+      days: ${{ steps.plan.outputs.days }}
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
-      - name: Install
-        run: |
-          pip install -r requirements.txt
-          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core >/dev/null || true
-
-      - name: Make the sheet
+      - run: pip install -q -r requirements.txt
+      - id: plan
         env:
-          FLIGHT: ${{ inputs.flight }}
-          DATE: ${{ inputs.date }}
           FROM: ${{ inputs.from_airport }}
           TO: ${{ inputs.to_airport }}
+        run: |
+          args=(--flight "$FLIGHT" --date "$DATE" --plan)
+          if [ -n "$FROM" ] && [ -n "$TO" ]; then args+=(--from "$FROM" --to "$TO"); fi
+          python make_sheet.py "${args[@]}" > plan.json
+          cat plan.json
+          echo "from=$(jq -r .from plan.json)" >> "$GITHUB_OUTPUT"
+          echo "to=$(jq -r .to plan.json)" >> "$GITHUB_OUTPUT"
+          echo "days=$(jq -c .days plan.json)" >> "$GITHUB_OUTPUT"
+
+  scan:
+    name: Read tracks for ${{ matrix.day }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        day: ${{ fromJson(needs.plan.outputs.days) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install -q -r requirements.txt
+      - name: Read one day of flight tracks
+        run: |
+          python make_sheet.py --flight "$FLIGHT" --date "$DATE" \
+            --from "${{ needs.plan.outputs.from }}" --to "${{ needs.plan.outputs.to }}" \
+            --scan-day "${{ matrix.day }}"
+          rm -f .cache/airports.csv
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tracks-${{ matrix.day }}
+          path: .cache/
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 1
+
+  build:
+    name: Make the sheet
+    needs: [plan, scan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          pip install -q -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core >/dev/null || true
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: tracks-*
+          path: .cache
+          merge-multiple: true
+      - name: Make the sheet
+        env:
           TSTART: ${{ inputs.takeoff_start }}
           TEND: ${{ inputs.takeoff_end }}
         run: |
-          args=(--flight "$FLIGHT" --date "$DATE")
-          if [ -n "$FROM" ] && [ -n "$TO" ]; then args+=(--from "$FROM" --to "$TO"); fi
+          ls .cache || true
+          args=(--flight "$FLIGHT" --date "$DATE" --from "${{ needs.plan.outputs.from }}" --to "${{ needs.plan.outputs.to }}")
           if [ -n "$TSTART" ] && [ -n "$TEND" ]; then args+=(--takeoff-start "$TSTART" --takeoff-end "$TEND"); fi
           python make_sheet.py "${args[@]}" | tee made.txt
-
       - name: Attach the PDF to this run
         uses: actions/upload-artifact@v4
         with:
           name: zmanim-sheet
           path: sheets/*.pdf
-
       - name: Save the PDF in the sheets folder
         run: |
           git config user.name "zmanim-bot"
           git config user.email "zmanim-bot@users.noreply.github.com"
           git add sheets/*.pdf
-          git commit -m "Zmanim sheet: $(cat made.txt | xargs -0 basename)" || exit 0
+          git commit -m "Zmanim sheet: $(basename "$(tail -1 made.txt)")" || exit 0
           git pull --rebase -q && git push

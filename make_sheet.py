@@ -140,12 +140,14 @@ class Airports:
         if not os.path.exists(path):
             log("Downloading the airport list ...")
             urllib.request.urlretrieve(AIRPORTS_URL, path)
-        self.rows = []
+        self.rows, self.by_icao = [], {}
         with open(path, newline="", encoding="utf-8") as f:
             for r in csv.DictReader(f):
                 if r["type"] in ("large_airport", "medium_airport") and r["iata_code"]:
-                    self.rows.append((r["iata_code"], r["name"], r["municipality"], r["iso_country"],
-                                      float(r["latitude_deg"]), float(r["longitude_deg"]), r["type"]))
+                    row = (r["iata_code"], r["name"], r["municipality"], r["iso_country"],
+                           float(r["latitude_deg"]), float(r["longitude_deg"]), r["type"])
+                    self.rows.append(row)
+                    self.by_icao[r["ident"]] = row
         self.by_iata = {r[0]: r for r in self.rows}
 
     def nearest(self, lat, lon, within_km=30):
@@ -385,83 +387,93 @@ def parse_flight(f):
     sys.exit(f"I don't recognize the flight number '{f}'. Use the form LY118, or the callsign form ELY118.")
 
 
-def collect_paths(a):
+ROUTES_URL = "https://raw.githubusercontent.com/vradarserver/standing-data/main/routes/schema-01/{l}/{p}-all.csv"
+
+
+def lookup_route(prefix, num, airports):
+    """Find which airports a flight number flies between, from the free standing-data route list."""
+    try:
+        with urllib.request.urlopen(ROUTES_URL.format(l=prefix[0], p=prefix), timeout=60) as f:
+            for r in csv.DictReader(io.TextIOWrapper(f, encoding="utf-8")):
+                if r["Code"] == prefix and r["Number"].lstrip("0") == str(num):
+                    stops = r["AirportCodes"].split("-")
+                    if len(stops) == 2 and all(x in airports.by_icao for x in stops):
+                        return airports.by_icao[stops[0]][0], airports.by_icao[stops[1]][0]
+    except Exception as e:
+        log(f"Route lookup failed: {e}")
+    return None
+
+
+def scan_days(a):
+    """The days of tracks to read: newest first, ending the day before the flight (or yesterday)."""
+    latest = min(dt.datetime.now(UTC).date() - dt.timedelta(days=1), a.date - dt.timedelta(days=1))
+    return [latest - dt.timedelta(days=i) for i in range(a.days_back + 1)]
+
+
+def setup_route(a):
     prefix, num, label = parse_flight(a.flight)
-    cs_re = re.compile(rb'"flight":"%s0*%d\s*"' % (prefix.encode(), num))
-    cs_match = re.compile(r"%s0*%d$" % (prefix, num))
     airports = Airports(a.cache)
-    route = (a.from_airport.upper(), a.to_airport.upper()) if a.from_airport and a.to_airport else None
-    route_res, keep_fn = None, lambda pts: False
-
-    def set_route(r):
-        nonlocal route, route_res, keep_fn
-        route = r
-        o, d = airports.by_iata[r[0]], airports.by_iata[r[1]]
-        route_res = (lat_lon_pattern(o[4], o[5]), lat_lon_pattern(d[4], d[5]))
-        D = dist_km(o[4], o[5], d[4], d[5])
-        def keep(pts):
-            near_o = any(dist_km(p[1], p[2], o[4], o[5]) < 40 for p in pts[::5])
-            near_d = any(dist_km(p[1], p[2], d[4], d[5]) < 40 for p in pts[::5])
-            if near_o:
-                return any(dist_km(p[1], p[2], d[4], d[5]) < 0.85 * D for p in pts[::20])
-            if near_d:
-                return any(dist_km(p[1], p[2], o[4], o[5]) < 0.85 * D for p in pts[::20])
-            return False
-        keep_fn = keep
-
-    if route:
+    if a.from_airport and a.to_airport:
+        route = (a.from_airport.upper(), a.to_airport.upper())
         for x in route:
             if x not in airports.by_iata:
                 sys.exit(f"Unknown airport code {x}")
-        set_route(route)
+    else:
+        route = lookup_route(prefix, num, airports)
+        if not route:
+            sys.exit(f"I couldn't find which airports flight {label} flies between. "
+                     "Fill in the departure and arrival airports (for example MIA and TLV) and run it again.")
+        log(f"Flight {label} flies {route[0]} -> {route[1]}")
+    o, d = airports.by_iata[route[0]], airports.by_iata[route[1]]
+    route_res = (lat_lon_pattern(o[4], o[5]), lat_lon_pattern(d[4], d[5]))
+    D = dist_km(o[4], o[5], d[4], d[5])
 
-    latest = min(dt.datetime.now(UTC).date() - dt.timedelta(days=1), a.date - dt.timedelta(days=1))
-    by_icao = defaultdict(list)
-    legs, days_read = [], 0
-    for back in range(a.days_back + 1):
-        day = latest - dt.timedelta(days=back)
-        log(f"Reading flight tracks for {day} ...")
-        kept, ok = scan_day(day, cs_re, route_res, keep_fn, a.cache)
-        days_read += ok
-        for icao, pts in kept.items():
-            by_icao[icao].extend(pts)
-        legs = [l for icao, pts in by_icao.items() for l in legs_from_points(pts, airports)]
-        mine = [l for l in legs if cs_match.match(l["callsign"])]
-        if route is None and mine:
-            r = Counter((l["origin"], l["dest"]) for l in mine).most_common(1)[0][0]
-            log(f"Flight {label} flies {r[0]} -> {r[1]}")
-            set_route(r)
-        if route:
-            route_legs = [l for l in legs if (l["origin"], l["dest"]) == route]
-            if len(route_legs) >= a.max_paths and len(mine) >= 2:
-                break
-    if route is None:
-        sys.exit(f"Couldn't find flight {label} in the last {a.days_back} days of tracks. "
-                 "Give the airports with --from and --to (for example --from MIA --to TLV).")
+    def keep(pts):
+        near_o = any(dist_km(p[1], p[2], o[4], o[5]) < 40 for p in pts[::5])
+        near_d = any(dist_km(p[1], p[2], d[4], d[5]) < 40 for p in pts[::5])
+        if near_o:
+            return any(dist_km(p[1], p[2], d[4], d[5]) < 0.85 * D for p in pts[::20])
+        if near_d:
+            return any(dist_km(p[1], p[2], o[4], o[5]) < 0.85 * D for p in pts[::20])
+        return False
+
+    cs_re = re.compile(rb'"flight":"%s0*%d\s*"' % (prefix.encode(), num))
+    cs_match = re.compile(r"%s0*%d$" % (prefix, num))
+    return label, route, airports, cs_re, cs_match, route_res, keep
+
+
+def collect_paths(a):
+    """The most recent flights on this route (5 by default), newest first."""
+    label, route, airports, cs_re, cs_match, route_res, keep = setup_route(a)
     o, d = airports.by_iata[route[0]], airports.by_iata[route[1]]
     gc_hours = dist_km(o[4], o[5], d[4], d[5]) / 800
+    by_icao = defaultdict(list)
     good = []
-    seen = set()
-    for l in sorted(legs, key=lambda l: -l["takeoff"]):
-        if (l["origin"], l["dest"]) != route:
-            continue
-        hrs = (l["landing"] - l["takeoff"]) / 3600
-        if not (0.6 * gc_hours < hrs < 1.8 * gc_hours + 1):
-            continue
-        k = (l["callsign"], round(l["takeoff"] / 3600))
-        if k in seen:
-            continue
-        seen.add(k)
-        l["mine"] = bool(cs_match.match(l["callsign"]))
-        l["coverage"] = coverage(l["path"])
-        good.append(l)
-    good.sort(key=lambda l: (not l["mine"], -l["takeoff"]))
+    for day in scan_days(a):
+        log(f"Reading flight tracks for {day} ...")
+        kept, _ = scan_day(day, cs_re, route_res, keep, a.cache)
+        for icao, pts in kept.items():
+            by_icao[icao].extend(pts)
+        good, seen = [], set()
+        for icao, pts in by_icao.items():
+            for l in legs_from_points(pts, airports):
+                hrs = (l["landing"] - l["takeoff"]) / 3600
+                k = (l["callsign"], round(l["takeoff"] / 3600))
+                if (l["origin"], l["dest"]) != route or k in seen or not (0.6 * gc_hours < hrs < 1.8 * gc_hours + 1):
+                    continue
+                seen.add(k)
+                l["mine"] = bool(cs_match.match(l["callsign"]))
+                l["coverage"] = coverage(l["path"])
+                good.append(l)
+        if len(good) > a.max_paths:      # one extra, so a flight split across two days is whole
+            break
+    good.sort(key=lambda l: -l["takeoff"])
     chosen = good[:a.max_paths]
-    if len(chosen) < a.min_paths:
-        log(f"Warning: only {len(chosen)} flights found on this route.")
     if not chosen:
-        sys.exit("No usable flight paths found on this route.")
-    return label, route, airports, chosen, [l for l in good if l["mine"]]
+        sys.exit(f"No flights found between {route[0]} and {route[1]} in the last {a.days_back + 1} days of tracks.")
+    if len(chosen) < a.max_paths:
+        log(f"Note: only {len(chosen)} flights found on this route in the last {a.days_back + 1} days.")
+    return label, route, airports, chosen, [l for l in chosen if l["mine"]]
 
 
 def fmt_local(t, tz, with_day=True):
@@ -674,9 +686,10 @@ def main():
     ap.add_argument("--to", dest="to_airport", help="Arrival airport code, e.g. TLV (optional)")
     ap.add_argument("--takeoff-start", help="First takeoff time to cover, HH:MM local (optional)")
     ap.add_argument("--takeoff-end", help="Last takeoff time to cover, HH:MM local (optional)")
-    ap.add_argument("--days-back", type=int, default=14, help="How many days of past tracks to search")
-    ap.add_argument("--max-paths", type=int, default=8)
-    ap.add_argument("--min-paths", type=int, default=3)
+    ap.add_argument("--days-back", type=int, default=7, help="How many days of past tracks to search at most")
+    ap.add_argument("--plan", action="store_true", help="Only print the route and the days to read")
+    ap.add_argument("--scan-day", type=dt.date.fromisoformat, help="Only read this one day of tracks into the cache")
+    ap.add_argument("--max-paths", type=int, default=5, help="How many recent flights to use")
     ap.add_argument("--margin", type=int, default=12, help="Safety margin in minutes")
     ap.add_argument("--out", help="Output PDF file")
     ap.add_argument("--cache", default=".cache")
@@ -685,6 +698,13 @@ def main():
         if v and not re.fullmatch(r"\d{1,2}:\d{2}", v):
             sys.exit("Takeoff times must look like 22:30")
     os.makedirs(a.cache, exist_ok=True)
+    if a.plan or a.scan_day:
+        label, route, airports, cs_re, cs_match, route_res, keep = setup_route(a)
+        if a.plan:
+            print(json.dumps({"from": route[0], "to": route[1], "days": [str(x) for x in scan_days(a)]}))
+        else:
+            scan_day(a.scan_day, cs_re, route_res, keep, a.cache)
+        return
     r = build(a)
     out = a.out or os.path.join("sheets", f"{r['label']} {r['route'][0]}-{r['route'][1]} {a.date}.pdf")
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)

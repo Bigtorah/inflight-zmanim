@@ -6,7 +6,7 @@ Give this tool a flight number and a date. It makes a printable PDF, in the same
 
 ## How it works
 
-1. **Real flight paths.** It downloads the actual routes that this flight (and other flights on the same route) flew in the last two weeks. The routes come from [adsb.lol](https://adsb.lol), which publishes every plane's track each day, free.
+1. **Real flight paths.** It downloads the actual routes of the last 5 flights between the same two airports. The routes come from [adsb.lol](https://adsb.lol), which publishes every plane's track each day, free.
 2. **The ground under the plane.** For every minute of each flight it works out where the plane is and the zmanim on the ground directly below. It then records the moment each zman arrives.
 3. **Ranges.** Every combination of route and takeoff time gives a slightly different answer. Each zman shows the earliest and latest it could be.
 4. **Safety margin.** Each range gets 12 extra minutes, but only on its strict side:
@@ -41,14 +41,14 @@ You need a GitHub account with access to this repository.
 4. Type the **flight number** (for example `LY118`) and the **date** (for example `2026-12-26`). Leave the other boxes blank unless the tool asks for them.
 5. Click the green **Run workflow** button.
 
-It takes about 20 to 40 minutes, because it reads two weeks of flight tracks. When the run shows a green check, there are two places to find the PDF:
+It takes roughly 10 minutes. It reads the last week of flight tracks, all days at the same time. When the run shows a green check, there are two places to find the PDF:
 
 - in the **sheets** folder of this repository, or
 - at the bottom of the run's page, under **Artifacts**.
 
 ### If it can't find your flight
 
-Some flights only fly once a week, or have new numbers. Run it again and fill in the optional boxes:
+If the tool doesn't know which airports your flight number flies between, run it again and fill in the optional boxes:
 
 - **from_airport** and **to_airport**, for example `MIA` and `TLV`.
 - **takeoff_start** and **takeoff_end**: the range of takeoff times to cover, in 24-hour local time, for example `22:30` and `01:30`.
@@ -64,7 +64,7 @@ Google Chrome (or Chromium) needs to be installed to make the PDF.
 
 ## How accurate is it?
 
-We checked it against a MyZmanim sheet for JFK → Tel Aviv flights on February 1, 2026, using 8 real flights from that week. The **middle of each range matched MyZmanim's within about 1½ minutes on average**, and within 5½ minutes for every zman. MyZmanim's ranges were about 11 to 13 minutes wider on each side. The 12-minute margin covers that, on the side that matters.
+We checked it against a MyZmanim sheet for JFK → Tel Aviv flights on February 1, 2026, using 8 real flights from that week (sheets now use the last 5). The **middle of each range matched MyZmanim's within about 1½ minutes on average**, and within 5½ minutes for every zman. MyZmanim's ranges were about 11 to 13 minutes wider on each side. The 12-minute margin covers that, on the side that matters.
 
 ## Things to know
 
