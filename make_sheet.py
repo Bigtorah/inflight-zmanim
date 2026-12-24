@@ -465,7 +465,9 @@ def collect_paths(a):
                 l["mine"] = bool(cs_match.match(l["callsign"]))
                 l["coverage"] = coverage(l["path"])
                 good.append(l)
-        if len(good) > a.max_paths:      # one extra, so a flight split across two days is whole
+        # Stop once there are enough flights (one extra, so a flight split across two days is whole)
+        # and this flight number itself has been seen, which gives its usual takeoff time.
+        if len(good) > a.max_paths and (any(l["mine"] for l in good) or (a.takeoff_start and a.takeoff_end)):
             break
     good.sort(key=lambda l: -l["takeoff"])
     chosen = good[:a.max_paths]
@@ -473,7 +475,11 @@ def collect_paths(a):
         sys.exit(f"No flights found between {route[0]} and {route[1]} in the last {a.days_back + 1} days of tracks.")
     if len(chosen) < a.max_paths:
         log(f"Note: only {len(chosen)} flights found on this route in the last {a.days_back + 1} days.")
-    return label, route, airports, chosen, [l for l in chosen if l["mine"]]
+    mine = [l for l in good if l["mine"]]
+    if not mine and not (a.takeoff_start and a.takeoff_end):
+        sys.exit(f"Flight {label} itself didn't fly in the last {a.days_back + 1} days, so I can't tell its usual takeoff time. "
+                 "Run it again and fill in the first and last takeoff times to cover (for example 22:30 and 01:30).")
+    return label, route, airports, chosen, mine
 
 
 def fmt_local(t, tz, with_day=True):
