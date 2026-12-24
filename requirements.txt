@@ -1,0 +1,2 @@
+ephem>=4.1
+timezonefinder>=6.0

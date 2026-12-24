@@ -1,0 +1,74 @@
+name: Make a zmanim sheet
+
+on:
+  workflow_dispatch:
+    inputs:
+      flight:
+        description: "Flight number, as on your ticket (for example LY118 or DL234)"
+        required: true
+      date:
+        description: "Departure date, as on your ticket (YYYY-MM-DD, for example 2026-12-26)"
+        required: true
+      from_airport:
+        description: "Optional: departure airport code (for example MIA). Leave blank to find it automatically."
+        required: false
+        default: ""
+      to_airport:
+        description: "Optional: arrival airport code (for example TLV). Leave blank to find it automatically."
+        required: false
+        default: ""
+      takeoff_start:
+        description: "Optional: first takeoff time to cover, 24-hour local time (for example 22:30)"
+        required: false
+        default: ""
+      takeoff_end:
+        description: "Optional: last takeoff time to cover, 24-hour local time (for example 01:30)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  make-sheet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install
+        run: |
+          pip install -r requirements.txt
+          sudo apt-get update -qq && sudo apt-get install -y -qq fonts-dejavu-core >/dev/null || true
+
+      - name: Make the sheet
+        env:
+          FLIGHT: ${{ inputs.flight }}
+          DATE: ${{ inputs.date }}
+          FROM: ${{ inputs.from_airport }}
+          TO: ${{ inputs.to_airport }}
+          TSTART: ${{ inputs.takeoff_start }}
+          TEND: ${{ inputs.takeoff_end }}
+        run: |
+          args=(--flight "$FLIGHT" --date "$DATE")
+          if [ -n "$FROM" ] && [ -n "$TO" ]; then args+=(--from "$FROM" --to "$TO"); fi
+          if [ -n "$TSTART" ] && [ -n "$TEND" ]; then args+=(--takeoff-start "$TSTART" --takeoff-end "$TEND"); fi
+          python make_sheet.py "${args[@]}" | tee made.txt
+
+      - name: Attach the PDF to this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: zmanim-sheet
+          path: sheets/*.pdf
+
+      - name: Save the PDF in the sheets folder
+        run: |
+          git config user.name "zmanim-bot"
+          git config user.email "zmanim-bot@users.noreply.github.com"
+          git add sheets/*.pdf
+          git commit -m "Zmanim sheet: $(cat made.txt | xargs -0 basename)" || exit 0
+          git pull --rebase -q && git push
