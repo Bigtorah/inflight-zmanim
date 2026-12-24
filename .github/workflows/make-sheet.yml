@@ -117,6 +117,7 @@ jobs:
           ls .cache || true
           args=(--flight "$FLIGHT" --date "$DATE" --from "${{ needs.plan.outputs.from }}" --to "${{ needs.plan.outputs.to }}")
           if [ -n "$TSTART" ] && [ -n "$TEND" ]; then args+=(--takeoff-start "$TSTART" --takeoff-end "$TEND"); fi
+          set -o pipefail
           python make_sheet.py "${args[@]}" | tee made.txt
       - name: Attach the PDF to this run
         uses: actions/upload-artifact@v4

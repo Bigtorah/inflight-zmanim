@@ -288,7 +288,7 @@ def clean_positions(run):
 
 def legs_from_points(pts, airports):
     """Split one aircraft's points into flights (takeoff to landing)."""
-    pts = sorted(set(pts))
+    pts = sorted(set(pts), key=lambda p: (p[0], p[1], p[2]))
     legs = []
 
     def end_airport(p):
