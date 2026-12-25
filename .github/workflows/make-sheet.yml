@@ -183,19 +183,15 @@ jobs:
         env:
           REQUEST_ID: ${{ inputs.request_id }}
           NOTIFY: ${{ inputs.notify }}
-          SECRET_LIVE: ${{ secrets.ZMANIM_WEBHOOK_SECRET }}
-          SECRET_TEST: ${{ secrets.ZMANIM_WEBHOOK_SECRET_TEST }}
+          SECRET: ${{ secrets.ZMANIM_WEBHOOK_SECRET }}
           PLAN_RESULT: ${{ needs.plan.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           REASON: ${{ needs.plan.outputs.reason || needs.build.outputs.reason }}
           PDF: ${{ needs.build.outputs.pdf }}
         run: |
-          if [ "$NOTIFY" = "test" ]; then
-            url="https://mevaksheiemes-test.rabbigrossman.workers.dev/api/zmanim-done"; secret="$SECRET_TEST"
-          else
-            url="https://mevaksheiemes.org/api/zmanim-done"; secret="$SECRET_LIVE"
-          fi
-          if [ -z "$secret" ]; then echo "The webhook secret is not saved in this repository, so the website was not told."; exit 1; fi
+          if [ "$NOTIFY" = "test" ]; then url="https://mevaksheiemes-test.rabbigrossman.workers.dev/api/zmanim-done"
+          else url="https://mevaksheiemes.org/api/zmanim-done"; fi
+          if [ -z "$SECRET" ]; then echo "The webhook secret is not saved in this repository, so the website was not told."; exit 1; fi
           if [ "$BUILD_RESULT" = "success" ]; then result=success
           elif [ "$PLAN_RESULT" = "cancelled" ] || [ "$BUILD_RESULT" = "cancelled" ]; then result=cancelled
           else result=failure; fi
@@ -203,4 +199,4 @@ jobs:
             '{request_id: $id, result: $result, reason: $reason, pdf: $pdf, run_id: $run}' > body.json
           echo "Telling the website: $result $reason"
           curl -sS --fail-with-body --retry 4 --retry-delay 15 --retry-all-errors --max-time 60 \
-            -X POST -H "content-type: application/json" -H "x-zmanim-secret: $secret" --data @body.json "$url"
+            -X POST -H "content-type: application/json" -H "x-zmanim-secret: $SECRET" --data @body.json "$url"
