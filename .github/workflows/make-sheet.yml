@@ -25,6 +25,14 @@ on:
         description: "Optional: last takeoff time to cover, 24-hour local time (for example 01:30)"
         required: false
         default: ""
+      request_id:
+        description: "Leave blank. Filled in by the Mevakshei Emes website when a visitor asks for a sheet, so the website can be told the result."
+        required: false
+        default: ""
+      notify:
+        description: "Leave blank. Which copy of the website to tell: live (the default) or test."
+        required: false
+        default: "live"
 
 permissions:
   contents: write
@@ -41,6 +49,7 @@ jobs:
       from: ${{ steps.plan.outputs.from }}
       to: ${{ steps.plan.outputs.to }}
       days: ${{ steps.plan.outputs.days }}
+      reason: ${{ steps.plan.outputs.reason }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -54,7 +63,19 @@ jobs:
         run: |
           args=(--flight "$FLIGHT" --date "$DATE" --plan)
           if [ -n "$FROM" ] && [ -n "$TO" ]; then args+=(--from "$FROM" --to "$TO"); fi
-          python make_sheet.py "${args[@]}" > plan.json
+          if ! python make_sheet.py "${args[@]}" > plan.json 2> err.txt; then
+            cat err.txt >&2
+            # Why it stopped, as one word, for the website (see the "Tell the website" job).
+            case "$(cat err.txt)" in
+              *"couldn't find which airports"*) reason=need_airports ;;
+              *"don't recognize the flight number"*) reason=bad_flight ;;
+              *"Unknown airport code"*) reason=bad_airport ;;
+              *) reason="" ;;
+            esac
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          cat err.txt >&2
           cat plan.json
           echo "from=$(jq -r .from plan.json)" >> "$GITHUB_OUTPUT"
           echo "to=$(jq -r .to plan.json)" >> "$GITHUB_OUTPUT"
@@ -95,6 +116,9 @@ jobs:
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      reason: ${{ steps.make.outputs.reason }}
+      pdf: ${{ steps.make.outputs.pdf }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -110,6 +134,7 @@ jobs:
           path: .cache
           merge-multiple: true
       - name: Make the sheet
+        id: make
         env:
           TSTART: ${{ inputs.takeoff_start }}
           TEND: ${{ inputs.takeoff_end }}
@@ -118,7 +143,19 @@ jobs:
           args=(--flight "$FLIGHT" --date "$DATE" --from "${{ needs.plan.outputs.from }}" --to "${{ needs.plan.outputs.to }}")
           if [ -n "$TSTART" ] && [ -n "$TEND" ]; then args+=(--takeoff-start "$TSTART" --takeoff-end "$TEND"); fi
           set -o pipefail
-          python make_sheet.py "${args[@]}" | tee made.txt
+          if ! python make_sheet.py "${args[@]}" 2> >(tee err.txt >&2) | tee made.txt; then
+            sleep 1
+            # Why it stopped, as one word, for the website (see the "Tell the website" job).
+            case "$(cat err.txt)" in
+              *"so I can't tell its usual takeoff time"*) reason=need_times ;;
+              *"No flights found between"*) reason=no_flights ;;
+              *"Unknown airport code"*) reason=bad_airport ;;
+              *) reason="" ;;
+            esac
+            echo "reason=$reason" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          echo "pdf=$(basename "$(tail -1 made.txt)")" >> "$GITHUB_OUTPUT"
       - name: Attach the PDF to this run
         uses: actions/upload-artifact@v4
         with:
@@ -131,3 +168,39 @@ jobs:
           git add sheets/*.pdf
           git commit -m "Zmanim sheet: $(basename "$(tail -1 made.txt)")" || exit 0
           git pull --rebase -q && git push
+
+  # Only when the Mevakshei Emes website started this run (it fills in request_id). The website keeps the visitor's email
+  # address privately on its own side; this repository is public and never sees it. This job tells the website how the run
+  # ended, and the website sends the email. The shared secret proves the call really comes from here.
+  notify:
+    name: Tell the website
+    needs: [plan, scan, build]
+    if: ${{ always() && inputs.request_id != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Tell the website how it ended
+        env:
+          REQUEST_ID: ${{ inputs.request_id }}
+          NOTIFY: ${{ inputs.notify }}
+          SECRET_LIVE: ${{ secrets.ZMANIM_WEBHOOK_SECRET }}
+          SECRET_TEST: ${{ secrets.ZMANIM_WEBHOOK_SECRET_TEST }}
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          REASON: ${{ needs.plan.outputs.reason || needs.build.outputs.reason }}
+          PDF: ${{ needs.build.outputs.pdf }}
+        run: |
+          if [ "$NOTIFY" = "test" ]; then
+            url="https://mevaksheiemes-test.rabbigrossman.workers.dev/api/zmanim-done"; secret="$SECRET_TEST"
+          else
+            url="https://mevaksheiemes.org/api/zmanim-done"; secret="$SECRET_LIVE"
+          fi
+          if [ -z "$secret" ]; then echo "The webhook secret is not saved in this repository, so the website was not told."; exit 1; fi
+          if [ "$BUILD_RESULT" = "success" ]; then result=success
+          elif [ "$PLAN_RESULT" = "cancelled" ] || [ "$BUILD_RESULT" = "cancelled" ]; then result=cancelled
+          else result=failure; fi
+          jq -n --arg id "$REQUEST_ID" --arg result "$result" --arg reason "$REASON" --arg pdf "$PDF" --arg run "$GITHUB_RUN_ID" \
+            '{request_id: $id, result: $result, reason: $reason, pdf: $pdf, run_id: $run}' > body.json
+          echo "Telling the website: $result $reason"
+          curl -sS --fail-with-body --retry 4 --retry-delay 15 --retry-all-errors --max-time 60 \
+            -X POST -H "content-type: application/json" -H "x-zmanim-secret: $secret" --data @body.json "$url"

@@ -53,6 +53,12 @@ If the tool doesn't know which airports your flight number flies between, run it
 - **from_airport** and **to_airport**, for example `MIA` and `TLV`.
 - **takeoff_start** and **takeoff_end**: the range of takeoff times to cover, in 24-hour local time, for example `22:30` and `01:30`.
 
+## Sheets by email, from the Mevakshei Emes website
+
+The page [mevaksheiemes.org/inflight](https://mevaksheiemes.org/inflight/) lets anyone ask for a sheet by email. The website starts this same workflow and fills in the **request_id** box. This repository is public, so the visitor's email address is never sent here: the website keeps it privately and sends only a random ID. When the run ends, its last job ("Tell the website") calls the website with that ID and the result, and the website sends the email. That call is signed with the Actions secret `ZMANIM_WEBHOOK_SECRET`.
+
+When you run the workflow by hand, leave **request_id** and **notify** blank.
+
 ## Running it on your own computer
 
 ```
