@@ -63,19 +63,25 @@ jobs:
         run: |
           args=(--flight "$FLIGHT" --date "$DATE" --plan)
           if [ -n "$FROM" ] && [ -n "$TO" ]; then args+=(--from "$FROM" --to "$TO"); fi
-          if ! python make_sheet.py "${args[@]}" > plan.json 2> err.txt; then
+          # The lists of airports and routes are downloaded each time, and that download sometimes fails for a moment.
+          # So a failure is tried again (3 tries in all), unless the program stopped on purpose with a message for the person.
+          ok=""
+          for try in 1 2 3; do
+            if python make_sheet.py "${args[@]}" > plan.json 2> err.txt; then ok=1; cat err.txt >&2; break; fi
             cat err.txt >&2
             # Why it stopped, as one word, for the website (see the "Tell the website" job).
             case "$(cat err.txt)" in
+              *"Route lookup failed"*) reason="" ;;
               *"couldn't find which airports"*) reason=need_airports ;;
               *"don't recognize the flight number"*) reason=bad_flight ;;
               *"Unknown airport code"*) reason=bad_airport ;;
               *) reason="" ;;
             esac
-            echo "reason=$reason" >> "$GITHUB_OUTPUT"
-            exit 1
-          fi
-          cat err.txt >&2
+            if [ -n "$reason" ] || [ "$try" = 3 ]; then break; fi
+            echo "That may have been a passing network problem. Trying again in 20 seconds." >&2
+            sleep 20
+          done
+          if [ -z "$ok" ]; then echo "reason=$reason" >> "$GITHUB_OUTPUT"; exit 1; fi
           cat plan.json
           echo "from=$(jq -r .from plan.json)" >> "$GITHUB_OUTPUT"
           echo "to=$(jq -r .to plan.json)" >> "$GITHUB_OUTPUT"
